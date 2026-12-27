@@ -1,8 +1,53 @@
-<!DOCTYPE html>
-<html>
-<body>
-  <h1>Premier Skin Inspector Database</h1>
-  <p>Database hosting setup.</p>
-  <p>GitHub Pages deployment test</p>
-</body>
-</html>
+name: Publish top-10 ranking snapshot
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'data/top10.json'
+      - 'scripts/validate_and_publish.py'
+      - 'scripts/collection_guard.py'
+      - '.github/workflows/publish.yml'
+  workflow_dispatch:
+  # Hourly, away from the top of the hour to reduce scheduler congestion.
+  schedule:
+    - cron: '17 * * * *'
+
+# Read-only repository access. Do NOT supply CSGOPremier or GitHub PAT secrets.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Shared across push, manual and scheduled runs: never publish concurrently.
+concurrency:
+  group: premier-skin-rankings-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Safety lock: this workflow NEVER collects live skin data.
+      # Do not change to true until the API endpoints are authorized AND
+      # a persistent daily quota ledger has been implemented and tested.
+      ENABLE_SKIN_COLLECTION: 'false'
+      API_MAX_REQUESTS_PER_RUN: '100'
+      API_MAX_REQUESTS_PER_DAY: '2400'
+      API_MAX_REQUESTS_PER_MINUTE: '24'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify live collection remains disabled
+        run: python3 scripts/collection_guard.py
+      - name: Validate cached Owner JSON (fail closed)
+        run: python3 scripts/validate_and_publish.py
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./public
+      - id: deployment
+        uses: actions/deploy-pages@v4
