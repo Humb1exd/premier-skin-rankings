@@ -1,0 +1,61 @@
+name: Test CSGOPremier API access
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check authentication and available skin endpoints
+        env:
+          CSGOPREMIER_API_KEY: ${{ secrets.CSGOPREMIER_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${CSGOPREMIER_API_KEY:-}" ]; then
+            echo 'ERROR: CSGOPREMIER_API_KEY secret is missing or empty.'
+            exit 1
+          fi
+
+          echo 'Testing one authenticated read-only request to /v1/seasons ...'
+          auth_status=$(curl --silent --show-error --max-time 20 \
+            --output /tmp/psi-auth-response.json --write-out '%{http_code}' \
+            --header "Authorization: Bearer ${CSGOPREMIER_API_KEY}" \
+            --header 'Accept: application/json' \
+            --url 'https://public-api.csgopremier.com/v1/seasons')
+          echo "Authenticated request HTTP status: ${auth_status}"
+          if [ "$auth_status" != '200' ]; then
+            echo 'Authentication or API access failed. No response body or secrets printed.'
+            exit 1
+          fi
+          python3 -c 'import json; d=json.load(open("/tmp/psi-auth-response.json")); assert "data" in d, "API returned unexpected response shape"; print("Authentication confirmed; response contained a data field.")'
+
+          echo 'Checking public OpenAPI schema for documented skin endpoints ...'
+          spec_status=$(curl --silent --show-error --max-time 20 \
+            --output /tmp/psi-openapi.json --write-out '%{http_code}' \
+            --header 'Accept: application/json' \
+            --url 'https://public-api.csgopremier.com/v1/openapi.json')
+          echo "Schema request HTTP status: ${spec_status}"
+          if [ "$spec_status" != '200' ]; then
+            echo 'Could not retrieve schema; authenticated API connectivity was still confirmed.'
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json
+          with open('/tmp/psi-openapi.json', encoding='utf-8') as f:
+              schema=json.load(f)
+          paths=list(schema.get('paths', {}))
+          relevant=[p for p in paths if any(word in p.lower() for word in ('skin', 'float', 'inventory', 'pattern'))]
+          print(f'Total documented endpoints: {len(paths)}')
+          if relevant:
+              print('Possible skin-related paths (review permissions before using):')
+              for p in relevant: print(' -', p)
+          else:
+              print('No skin/float/inventory/pattern endpoints documented in this schema.')
+          print('The test has NOT scanned or modified any skin data.')
+          PY
